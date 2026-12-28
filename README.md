@@ -6,6 +6,7 @@ La app está en `index.html`. En Vercel guarda los datos en Supabase; abierta su
 
 - **Ver:** cualquiera con el link.
 - **Cargar, editar o borrar:** hace falta la clave del equipo.
+- **Votar:** con la misma clave, cada uno puntúa del 1 al 10 a los que jugaron. El voto se guarda sin nombre y la página solo muestra promedios, desde el tercer votante.
 
 ## Supabase
 

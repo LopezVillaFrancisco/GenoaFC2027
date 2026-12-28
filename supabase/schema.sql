@@ -62,6 +62,18 @@ create table if not exists public.fotos (
   actualizada  timestamptz not null default now()
 );
 
+-- Votos anónimos: cada uno puntúa del 1 al 10 a los que jugaron.
+-- "votante" es un código que cambia en cada partido: no dice quién votó ni sirve para seguirlo.
+-- Sin fecha ni hora a propósito. Nadie puede leer esta tabla desde la página.
+-- partido_id no tiene referencia para que los votos sobrevivan si se borra un partido y se deshace.
+create table if not exists public.votos (
+  partido_id  text not null,
+  jugador_id  text not null references public.jugadores (id) on delete cascade,
+  votante     text not null,
+  puntaje     int  not null check (puntaje between 1 and 10),
+  primary key (partido_id, votante, jugador_id)
+);
+
 -- ---------------------------------------------------------------- plantel inicial
 
 -- Solo la primera vez, con la tabla vacía.
@@ -78,6 +90,37 @@ select * from (values
 where not exists (select 1 from public.jugadores);
 
 -- ---------------------------------------------------------------- estadísticas
+
+-- Lo único que se puede ver de los votos: cuántos votaron y, desde el tercero, los promedios
+-- de los que recibieron al menos dos votos.
+create or replace function public.resumen_votos()
+returns table (partido_id text, votantes int, jugador_id text, votos int, promedio numeric)
+language sql stable security definer set search_path = '' as $$
+  with validos as (
+    select v.partido_id, v.jugador_id, v.votante, v.puntaje
+    from public.votos v
+    join public.participaciones x on x.partido_id = v.partido_id and x.jugador_id = v.jugador_id
+  ), gente as (
+    select v.partido_id, count(distinct v.votante)::int as total from validos v group by v.partido_id
+  )
+  select g.partido_id, g.total, p.jugador_id, p.votos, p.promedio
+  from gente g
+  left join (
+    select v.partido_id, v.jugador_id, count(*)::int as votos, round(avg(v.puntaje), 2) as promedio
+    from validos v group by v.partido_id, v.jugador_id
+    having count(*) >= 2  -- con uno solo, el promedio sería ese voto
+  ) p on p.partido_id = g.partido_id and g.total >= 3;
+$$;
+
+-- El puntaje de cada partido: promedio de los votos. El que se carga con el partido cuenta como un voto más.
+create or replace view public.puntajes with (security_invoker = true) as
+select x.partido_id, x.jugador_id,
+       case when v.votos is null then x.puntaje
+            else round((coalesce(x.puntaje, 0) + v.promedio * v.votos)
+                       / (v.votos + case when x.puntaje is null then 0 else 1 end), 1) end as puntaje,
+       coalesce(v.votos, 0) as votos
+from public.participaciones x
+left join public.resumen_votos() v on v.partido_id = x.partido_id and v.jugador_id = x.jugador_id;
 
 -- Cada partido con su número de fecha y el resultado.
 create or replace view public.resultados with (security_invoker = true) as
@@ -113,12 +156,13 @@ with fechas as (
   select r.temporada, x.jugador_id,
          count(*)::int as partidos,
          sum(x.goles)::int as goles,
-         round(avg(x.puntaje), 2) as puntaje_promedio,
+         round(avg(q.puntaje), 2) as puntaje_promedio,
          (count(*) filter (where x.atajo))::int as veces_al_arco,
          sum(x.recibidos)::int as goles_en_contra,
          (count(*) filter (where x.atajo and r.goles_contra = 0))::int as vallas_invictas
   from public.participaciones x
   join public.resultados r on r.id = x.partido_id
+  join public.puntajes q on q.partido_id = x.partido_id and q.jugador_id = x.jugador_id
   group by r.temporada, x.jugador_id
 ), figuras as (
   select temporada, mvp_id, count(*)::int as mvp
@@ -159,9 +203,10 @@ with numerados as (
 ), sumas as (
   select n.premio, x.jugador_id,
          (count(*) filter (where n.mvp_id = x.jugador_id))::int as mvp,
-         round(avg(x.puntaje), 2) as puntaje_promedio,
+         round(avg(q.puntaje), 2) as puntaje_promedio,
          sum(x.goles)::int as goles
   from numerados n join public.participaciones x on x.partido_id = n.id
+  join public.puntajes q on q.partido_id = x.partido_id and q.jugador_id = x.jugador_id
   group by n.premio, x.jugador_id
 )
 select s.premio, t.jugados as partidos_jugados, 10 - t.jugados as partidos_restantes,
@@ -307,12 +352,50 @@ begin
   delete from public.partidos p where p.id = borrar_partido.id;
 end $$;
 
+-- Guarda los votos de una persona para un partido. Si ya había votado, los reemplaza.
+-- votante: código al azar que guarda su celular. votos: [{ jugador_id, puntaje }]
+create or replace function public.votar(clave text, partido text, votante text, votos jsonb) returns void
+language plpgsql security definer set search_path = '' as $$
+declare
+  v_quien text;
+  v_van   int;
+  v_max   int;
+begin
+  perform privado.exigir_clave(clave);
+  if votante is null or length(votante) not between 20 and 80 then
+    raise exception 'No se pudo identificar este celular. Recargá la página.';
+  end if;
+  if coalesce(jsonb_typeof(votos), '') <> 'array' or jsonb_array_length(votos) = 0 then
+    raise exception 'Falta puntuar al menos a uno';
+  end if;
+  -- de a uno por partido, para que la cuenta de abajo no falle
+  perform 1 from public.partidos p where p.id = votar.partido for update;
+  if not found then raise exception 'Ese partido ya no está'; end if;
+  if exists (select 1 from jsonb_array_elements(votos) e
+             where not exists (select 1 from public.participaciones x
+                               where x.partido_id = votar.partido and x.jugador_id = e->>'jugador_id')) then
+    raise exception 'Solo se puede votar a los que jugaron';
+  end if;
+
+  v_quien := encode(extensions.digest(votar.partido || ':' || votar.votante, 'sha256'), 'hex');
+  select count(distinct v.votante) into v_van
+  from public.votos v where v.partido_id = votar.partido and v.votante <> v_quien;
+  select count(*) into v_max from public.participaciones x where x.partido_id = votar.partido;
+  if v_van >= v_max then raise exception 'Ya votaron todos los que jugaron este partido'; end if;
+
+  delete from public.votos v where v.partido_id = votar.partido and v.votante = v_quien;
+  insert into public.votos (partido_id, jugador_id, votante, puntaje)
+  select votar.partido, e->>'jugador_id', v_quien, (e->>'puntaje')::int
+  from jsonb_array_elements(votos) e;
+end $$;
+
 -- ---------------------------------------------------------------- permisos
 
 alter table public.jugadores       enable row level security;
 alter table public.partidos        enable row level security;
 alter table public.participaciones enable row level security;
 alter table public.fotos           enable row level security;
+alter table public.votos           enable row level security;  -- sin permisos: nadie la lee
 
 drop policy if exists "todos ven" on public.jugadores;
 drop policy if exists "todos ven" on public.partidos;
@@ -324,19 +407,20 @@ create policy "todos ven" on public.participaciones for select to anon, authenti
 create policy "todos ven" on public.fotos           for select to anon, authenticated using (true);
 
 -- Nadie escribe directo en las tablas: solo a través de las funciones, que piden la clave.
-revoke all on public.jugadores, public.partidos, public.participaciones, public.fotos,
+revoke all on public.votos from public, anon, authenticated;
+revoke all on public.jugadores, public.partidos, public.participaciones, public.fotos, public.puntajes,
               public.resultados, public.tabla_anual, public.premios_mvp from public, anon, authenticated;
-grant select on public.jugadores, public.partidos, public.participaciones, public.fotos,
+grant select on public.jugadores, public.partidos, public.participaciones, public.fotos, public.puntajes,
                 public.resultados, public.tabla_anual, public.premios_mvp to anon, authenticated;
 
 revoke all on function public.clave_correcta(text), public.guardar_jugador(text, jsonb),
   public.borrar_jugador(text, text), public.guardar_partido(text, jsonb),
   public.borrar_partido(text, text), public.guardar_foto(text, text, text),
-  public.borrar_foto(text, text) from public;
+  public.borrar_foto(text, text), public.votar(text, text, text, jsonb), public.resumen_votos() from public;
 grant execute on function public.clave_correcta(text), public.guardar_jugador(text, jsonb),
   public.borrar_jugador(text, text), public.guardar_partido(text, jsonb),
   public.borrar_partido(text, text), public.guardar_foto(text, text, text),
-  public.borrar_foto(text, text) to anon, authenticated;
+  public.borrar_foto(text, text), public.votar(text, text, text, jsonb), public.resumen_votos() to anon, authenticated;
 
 -- ---------------------------------------------------------------- tiempo real
 
