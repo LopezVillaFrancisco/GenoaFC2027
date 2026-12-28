@@ -173,6 +173,7 @@ dialog::backdrop{background:#050a26d9}
 .pelea li small{color:inherit}.pelea small{display:block;font-weight:500;font-size:14px;opacity:.85}.pelea .nm{font-size:20px;line-height:1.2;overflow-wrap:anywhere}.pelea .q{text-align:right}.pelea .q small{margin-top:-2px}
 .vit{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,210px));gap:24px 18px;margin-top:20px}.vit p{margin-top:10px;font-weight:700;line-height:1.3}.vit small{display:block;font-weight:500;font-size:14px;opacity:.9}
 @media(max-width:700px){.pasos{grid-template-columns:repeat(5,1fr);gap:12px 10px}.pelea{grid-template-columns:1fr}.pelea>div{width:190px;margin:auto}.falta{padding:18px 16px;gap:6px 16px}}
+#clave{padding:22px;width:min(420px,calc(100% - 24px));border:3px solid #fff}#clave p{margin:8px 0 16px}#clave #cl-e{color:#ffb3bf;font-weight:600;min-height:24px;margin:8px 0}#clave .acts{justify-content:space-between}
 /* fotos */
 .av{aspect-ratio:1;object-fit:cover;border-radius:50%;border:2px solid #fff;background:var(--sky)}
 .fotos{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:20px;position:relative}.fotos label{display:flex;align-items:center;min-height:44px;padding:8px 18px;border-radius:10px;cursor:pointer;font-size:16px}.fotos input{position:absolute;width:1px;height:1px;min-height:0;opacity:0;padding:0;border:0}.fotos:has(input:focus-visible) label{outline:3px solid var(--sky);outline-offset:3px}
@@ -212,6 +213,7 @@ nav a[href="#cargar"] svg{width:58px;height:58px;margin-top:-32px;background:var
 <a href="#jugadores"><svg viewBox="0 0 24 24"><path d="M8 3 2.500 6l2 5.500L7 10.500V21h10V10.500l2.500 1 2-5.500L16 3q-4 4-8 0Z"/></svg>Plantel</a>
 </div></nav>
 <dialog id="fin" aria-label="Final del partido"></dialog>
+<dialog id="clave" aria-label="Clave del equipo"><form><h3>Clave del equipo</h3><p>Hace falta para cargar o cambiar cosas. Se pide una sola vez en este celular o compu.</p><label for="cl">Clave<input id="cl" type="password" autocomplete="current-password" maxlength="72"></label><p id="cl-e" role="alert"></p><div class="acts"><button type="button" data-a="close">Cancelar</button><button class="go" id="cl-ok">Entrar</button></div></form></dialog>
 <dialog id="crop" aria-label="Acomodar la foto"><h3>Acomodá la foto</h3><p>Arrastrala para centrar la cara.</p><canvas id="cv" width="546" height="591"></canvas><label for="zoom">Zoom<input id="zoom" type="range" min="1" max="4" step="0.01" value="1"></label><div class="acts"><button type="button" data-a="close">Cancelar</button><button type="button" class="go" id="usar" data-a="usar">Usar foto</button></div></dialog>
 <dialog id="dlg" aria-label="Ficha del jugador"></dialog>
 <div id="toast" role="status" popover="manual" hidden></div>
@@ -231,16 +233,76 @@ let S={draft:ls.get('genoa-draft')||blank(),edit:null,step:0,pl:null};
 const cur=()=>S.edit||S.draft;
 const keep=()=>{if(!S.edit)ls.set('genoa-draft',S.draft)};
 
+/* ---------- Supabase ---------- */
+/* build.js pone acá las variables SUPABASE_URL y SUPABASE_KEY (las dos son públicas). Para escribir hace falta la clave del equipo, que nunca va en este archivo. */
+const SB_URL='%SUPABASE_URL%',SB_KEY='%SUPABASE_KEY%';
+const sb=!window.claude?.use&&SB_URL.startsWith('https://');
+const falla=(aviso,x={})=>Object.assign(Error(aviso),{aviso,...x});
+async function api(path,body){
+  let q;
+  try{q=await fetch(SB_URL+'/rest/v1/'+path,{method:body?'POST':'GET',cache:'no-store',signal:AbortSignal.timeout(20000),headers:{apikey:SB_KEY,...(body&&{'Content-Type':'application/json'})},body:body&&JSON.stringify(body)})}
+  catch{throw falla('No hay conexión con la base. Probá de nuevo.')}
+  const t=await q.text();let j=null;try{j=t?JSON.parse(t):null}catch{}
+  if(!q.ok)throw falla(j?.code==='28000'?'La clave del equipo cambió. Volvé a intentar.':j?.code==='P0001'?j.message:/^(PGRST20[25]|42P01)$/.test(j?.code)?'Falta correr el SQL en Supabase, o quedó una versión vieja.':'La base no aceptó el cambio. Revisá los datos y probá de nuevo.',{code:j?.code});
+  return j;
+}
+let clave=ls.get('genoa-clave')||'';
+function pedirClave(){
+  return new Promise((ok,no)=>{
+    const d=$('#clave'),f=d.querySelector('form'),i=$('#cl'),e=$('#cl-e');let bien=false;
+    i.value='';e.textContent='';
+    f.onsubmit=async ev=>{
+      ev.preventDefault();ev.stopPropagation();const v=i.value;if(!v)return;
+      $('#cl-ok').disabled=true;
+      try{if(await api('rpc/clave_correcta',{clave:v})){clave=v;ls.set('genoa-clave',v);bien=true;d.close()}else e.textContent='Esa no es la clave.'}
+      catch(x){e.textContent=x.aviso}
+      $('#cl-ok').disabled=false;
+    };
+    d.onclose=()=>bien?ok():no(falla('No se guardó: hace falta la clave del equipo.'));
+    d.showModal();
+  });
+}
+async function rpc(fn,datos){
+  if(!clave)await pedirClave();
+  try{return await api('rpc/'+fn,{clave,...datos})}
+  catch(e){if(e.code==='28000'){clave='';ls.set('genoa-clave','')}throw e}
+}
+const fotos={};
+async function traer(){
+  const [J,P,F]=await Promise.all([api('jugadores?select=*'),api('partidos?select=*,participaciones(*)'),api('fotos?select=jugador_id,actualizada')]);
+  const nuevas=F.filter(f=>fotos[f.jugador_id]?.t!==f.actualizada).map(f=>f.jugador_id);
+  if(nuevas.length)for(const f of await api(`fotos?select=*&jugador_id=in.(${nuevas.map(x=>encodeURIComponent('"'+x+'"')).join(',')})`))fotos[f.jugador_id]={t:f.actualizada,img:f.imagen};
+  for(const k in fotos)if(!F.some(f=>f.jugador_id===k))delete fotos[k];
+  const js=J.map(j=>({id:j.id,name:j.nombre,pos:j.posicion,active:j.activo,order:j.orden,...(j.numero!=null&&{num:j.numero}),...(fotos[j.id]&&{photo:fotos[j.id].img})}));
+  const ps=P.map(p=>({id:p.id,date:p.fecha,mod:p.modalidad,rival:p.rival,place:p.cancha,cost:p.valor_cancha||'',mvp:p.mvp_id||'',notes:p.notas,xg:p.goles_invitados,xgc:p.recibidos_invitados,at:Date.parse(p.creado),rows:Object.fromEntries(p.participaciones.map(x=>[x.jugador_id,{g:x.goles,arco:x.atajo,gc:x.recibidos,pts:x.puntaje||''}]))}));
+  const firma=JSON.stringify([js,ps]);if(firma===traer.ultima)return;
+  traer.ultima=firma;take('players',js);take('matches',ps);
+  if(ready&&typing())stale=true;else{ready=true;render()}
+}
+async function sbPut(c,o){
+  if(c==='matches')await rpc('guardar_partido',{partido:{id:o.id,fecha:o.date,modalidad:o.mod,rival:o.rival,cancha:o.place,valor_cancha:o.cost||null,mvp_id:o.mvp||null,notas:o.notes,goles_invitados:n(o.xg),recibidos_invitados:n(o.xgc),creado:new Date(o.at||Date.now()).toISOString(),participaciones:Object.entries(o.rows).map(([jugador_id,x])=>({jugador_id,goles:n(x.g),atajo:!!x.arco,recibidos:x.arco?n(x.gc):0,puntaje:n(x.pts)||null}))}});
+  else{
+    const v=players.find(p=>p.id===o.id),datos=p=>JSON.stringify([p?.name,p?.num,p?.pos,p?.active,p?.order]);
+    if(!v||datos(v)!==datos(o))await rpc('guardar_jugador',{jugador:{id:o.id,nombre:o.name,numero:o.num??null,posicion:o.pos,activo:o.active!==false,orden:o.order??99}});
+    if(o.photo&&o.photo!==v?.photo)await rpc('guardar_foto',{id:o.id,imagen:o.photo});
+    if(!o.photo&&v?.photo)await rpc('borrar_foto',{id:o.id});
+  }
+  await traer().catch(()=>{});
+}
+async function sbDel(c,id){await rpc(c==='players'?'borrar_jugador':'borrar_partido',{id});await traer().catch(()=>{})}
+
 /* ---------- datos ---------- */
 const START=[['Martin','arq'],['Joaco'],['Pipi'],['Herni'],['Facha'],['Juli'],['Juani']].map(([name,pos='campo'],order)=>({id:name.toLowerCase(),name,pos,active:true,order}));
 const list=c=>c==='players'?players:matches;
 async function put(c,o){
   const {id,...data}=o;
   if(db)await db.doc(c+'/'+id).set(data);
+  else if(sb)await sbPut(c,o);
   else{const a=list(c).filter(x=>x.id!==id);a.push(o);setLocal(c,a)}
 }
 async function del(c,id){
   if(db)await db.doc(c+'/'+id).delete();
+  else if(sb)await sbDel(c,id);
   else setLocal(c,list(c).filter(x=>x.id!==id));
 }
 function setLocal(c,a){
@@ -255,7 +317,7 @@ async function attempt(fn,ok,undo){
   if(saving)return false;
   saving=true;
   try{await fn();toast(ok,undo);return true}
-  catch(e){console.error(e);toast('No se pudo guardar. Si te compartieron la página, pedile al dueño permiso para editar.');return false}
+  catch(e){console.error(e);toast(e.aviso||'No se pudo guardar. Si te compartieron la página, pedile al dueño permiso para editar.');return false}
   finally{saving=false}
 }
 let tt;
@@ -634,6 +696,14 @@ let stale=false;
 async function start(s){
   if(s?.draft)S={...S,...s};
   render();
+  if(sb){
+    const ir=()=>traer().then(()=>{note('')},e=>{failed=e.aviso;if(ready)note('Sin conexión con la base. Los datos pueden estar viejos.');else render()});
+    await ir();
+    /* lo que carga otro aparece solo */
+    setInterval(()=>{if(!document.hidden)ir()},30000);
+    addEventListener('visibilitychange',()=>{if(!document.hidden)ir()});
+    return;
+  }
   if(!window.claude?.use){
     take('players',ls.get('genoa-players')||START);take('matches',ls.get('genoa-matches')||[]);
     ready=true;note('Los datos se guardan solo en este navegador.');return render();
