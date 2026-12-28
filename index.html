@@ -111,7 +111,7 @@ dialog::backdrop{background:#050a26d9}
 .pb{padding:20px 18px}.x{position:absolute;right:10px;top:10px;width:44px;padding:0;background:#0a1240b3;font-size:22px}
 .hist{display:flex;gap:6px;align-items:end;overflow-x:auto;margin:12px 0 20px}.hist div{flex:1 0 34px;max-width:56px;text-align:center;font-weight:700}.hist i{display:block;background:var(--red);border-radius:5px;margin-top:2px}.hist svg{width:15px;vertical-align:-3px}.hist small{color:var(--mute);font-weight:500;font-size:13px}
 #note{background:var(--pan);padding:10px 0}
-#toast{position:fixed;left:50%;top:14px;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);background:#fff;color:var(--deep);padding:10px 18px;border-radius:12px;display:flex;gap:14px;align-items:center;z-index:9;font-weight:600;box-shadow:0 8px 30px #0008}
+#toast{position:fixed;inset:14px auto auto 50%;margin:0;border:0;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);background:#fff;color:var(--deep);padding:10px 18px;border-radius:12px;display:flex;gap:14px;align-items:center;z-index:9;font-weight:600;box-shadow:0 8px 30px #0008}
 #toast button{background:var(--red);color:#fff}
 .wait{padding:40vh 16px;text-align:center}
 @media(max-width:480px){.rk button{grid-template-columns:24px 38px 72px 1fr 46px;gap:8px;padding:8px 10px}.vs .num{font-size:76px}.pn .num{font-size:36px}.ph{gap:14px;padding:58px 14px 18px}}
@@ -164,6 +164,7 @@ dialog::backdrop{background:#050a26d9}
 .st .plus{box-shadow:0 5px 0 #7d0a1c}.st.c .plus{box-shadow:0 5px 0 #4b86bd}.st .plus:active{transform:translateY(4px);box-shadow:none}
 .go{box-shadow:0 5px 0 #b7c2ef}.go:active{transform:translateY(4px);box-shadow:none}
 /* logros y ficha */
+.numb{display:flex;gap:12px;align-items:end;margin-bottom:24px}.numb label{flex:0 1 190px}.numb input{font-size:24px;font-weight:700}
 .bdg{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:16px 8px;margin:14px 0 24px}.bdg div{text-align:center;font-weight:700;font-size:15px;line-height:1.2}.bdg small{display:block;color:var(--mute);font-weight:400;font-size:13px;margin-top:2px}.bdg svg{width:74px;display:block;margin:0 auto 6px}.bdg .no svg{filter:grayscale(1);opacity:.4}
 .radar{display:block;width:min(100%,330px);margin:0 auto 14px}.radar text{font:600 14px Barlow,sans-serif;fill:#fff;text-anchor:middle}
 .medals{display:flex;justify-content:center;gap:2px;min-height:22px}.medals svg{width:20px}
@@ -197,7 +198,7 @@ nav a[href="#cargar"] svg{width:58px;height:58px;margin-top:-32px;background:var
 </div></nav>
 <dialog id="fin" aria-label="Final del partido"></dialog>
 <dialog id="dlg" aria-label="Ficha del jugador"></dialog>
-<div id="toast" role="status" hidden></div>
+<div id="toast" role="status" popover="manual" hidden></div>
 <script>
 {
 const $=s=>document.querySelector(s), app=$('#app');
@@ -245,7 +246,7 @@ let tt;
 function toast(t,undo){
   const el=$('#toast');clearTimeout(tt);el.textContent=t;
   if(undo){const b=document.createElement('button');b.textContent='Deshacer';b.onclick=()=>{el.hidden=true;attempt(undo,'Listo, restaurado')};el.append(b)}
-  el.hidden=false;tt=setTimeout(()=>el.hidden=true,undo?9000:5000);
+  el.hidden=false;try{if(el.matches(':popover-open'))el.hidePopover();el.showPopover()}catch{}tt=setTimeout(()=>el.hidden=true,undo?9000:5000);
 }
 function note(t){$('#note').hidden=!t;$('#note .w').textContent=t}
 
@@ -443,7 +444,7 @@ function vCargar(){
 function vJugadores(){
   const ms=inSeason(),st=stats(ms),R=ranking(st,'gral'),act=players.filter(p=>p.active!==false),off=players.filter(p=>p.active===false);
   const grid=a=>`<div class="alb">${a.map(p=>{const s=st.find(x=>x.p===p);return `<div>${fig(p,{val:s?.pts?fmt(s.pts,1):null,shiny:R[0]?.p===p,off:p.active===false})}<p>${s?`${s.g} ${s.g===1?'gol':'goles'}, ${s.pj} PJ`:''}</p><div class="medals">${s?won(s,ms).map(i=>medal(LOGROS[i][0],i)).join(''):''}</div></div>`}).join('')}</div>`;
-  return `${top2('Plantel','Tocá una figurita para ver la ficha.',picker())}<div class="w sec under">${grid(act)}${off.length?`<h3 style="margin:36px 0 16px">Dados de baja</h3>${grid(off)}`:''}
+  return `${top2('Plantel','Tocá una figurita para ver la ficha o cambiar el número.',picker())}<div class="w sec under">${grid(act)}${off.length?`<h3 style="margin:36px 0 16px">Dados de baja</h3>${grid(off)}`:''}
   <form id="addp" style="margin-top:40px"><h3 style="margin-bottom:12px">Sumar jugador</h3><div class="f" style="align-items:end;max-width:520px"><label>Nombre<input id="np" required maxlength="30" autocomplete="off" value="${esc(S.np)}"></label><button class="go">Agregar al plantel</button></div></form></div>`;
 }
 const used=id=>matches.some(m=>m.rows?.[id]||m.mvp===id);
@@ -455,8 +456,8 @@ function profile(){
   const N=[[pos?pos+'.º':'–','en el ranking'],[s.tot,'puntos'],[s.g,s.g===1?'gol':'goles'],[s.pts==null?'–':fmt(s.pts,1),'puntaje promedio'],[s.mvp,s.mvp===1?'vez MVP':'veces MVP'],[s.asis==null?'–':Math.round(s.asis)+'%','asistencia']];
   if(s.arco)N.push([s.gc,'goles en contra'],[fmt(s.pgc,1),'en contra por partido']);
   const sel=(k,o,v)=>`<select id="${k}-${i}" data-p="${k}" data-id="${i}">${o.map(([a,b])=>`<option value="${a}"${a===v?' selected':''}>${b}</option>`).join('')}</select>`;
-  dl.innerHTML=`<div class="ph">${fig(p,{shiny:pos===1,a:'none'})}<div class="pn">${N.map(([a,b])=>`<div><div class="num">${a}</div><span>${b}</span></div>`).join('')}</div></div><button class="x" data-a="close" aria-label="Cerrar">×</button><div class="pb">${s.p?`${ms.length?radar(s,st):''}<h3>Logros</h3><div class="bdg">${LOGROS.map((l,j)=>`<div class="${won(s,ms).includes(j)?'':'no'}">${medal(l[0],j)}${l[1]}<small>${l[2]}</small></div>`).join('')}</div>`:''}${h.length?`<h3>Sus últimos partidos</h3><div class="hist">${h.map(m=>{const r=m.rows[p.id],v=n(r.pts);return `<div>${v?num1(v):'–'}<i style="height:${v*9+3}px"></i><small>${+m.date.slice(8)}/${+m.date.slice(5,7)}<br>${n(r.g)?`${n(r.g)} <svg viewBox="0 0 24 24" role="img" aria-label="goles"><use href="#ball"/></svg>`:'&nbsp;'}</small></div>`}).join('')}</div>`:''}
-  <details id="ed"${open.has('ed')?' open':''}><summary>Editar jugador</summary><div class="f" style="padding:8px 0 18px"><label>Nombre<input id="n-${i}" data-p="name" data-id="${i}" value="${esc(p.name)}" maxlength="30"></label><label>Número<input id="u-${i}" data-p="num" data-id="${i}" type="number" inputmode="numeric" min="0" max="99" value="${esc(dorsal(p))}"></label><label>Posición${sel('pos',[['campo','Jugador de campo'],['arq','Arquero']],p.pos)}</label></div>${used(p.id)||p.active===false?`<button data-a="act" data-id="${i}">${p.active===false?'Volver a sumarlo':'Dar de baja'}</button>`:`<button data-a="delp" data-id="${i}">Borrar jugador</button>`}</details></div>`;
+  dl.innerHTML=`<div class="ph">${fig(p,{shiny:pos===1,a:'none'})}<div class="pn">${N.map(([a,b])=>`<div><div class="num">${a}</div><span>${b}</span></div>`).join('')}</div></div><button class="x" data-a="close" aria-label="Cerrar">×</button><div class="pb"><div class="numb"><label>Número de camiseta<input id="u-${i}" data-p="num" data-id="${i}" type="number" inputmode="numeric" min="0" max="99" value="${esc(dorsal(p))}"></label><button type="button" class="go" data-a="num">Guardar</button></div>${s.p?`${ms.length?radar(s,st):''}<h3>Logros</h3><div class="bdg">${LOGROS.map((l,j)=>`<div class="${won(s,ms).includes(j)?'':'no'}">${medal(l[0],j)}${l[1]}<small>${l[2]}</small></div>`).join('')}</div>`:''}${h.length?`<h3>Sus últimos partidos</h3><div class="hist">${h.map(m=>{const r=m.rows[p.id],v=n(r.pts);return `<div>${v?num1(v):'–'}<i style="height:${v*9+3}px"></i><small>${+m.date.slice(8)}/${+m.date.slice(5,7)}<br>${n(r.g)?`${n(r.g)} <svg viewBox="0 0 24 24" role="img" aria-label="goles"><use href="#ball"/></svg>`:'&nbsp;'}</small></div>`}).join('')}</div>`:''}
+  <details id="ed"${open.has('ed')?' open':''}><summary>Editar jugador</summary><div class="f" style="padding:8px 0 18px"><label>Nombre<input id="n-${i}" data-p="name" data-id="${i}" value="${esc(p.name)}" maxlength="30"></label><label>Posición${sel('pos',[['campo','Jugador de campo'],['arq','Arquero']],p.pos)}</label></div>${used(p.id)||p.active===false?`<button data-a="act" data-id="${i}">${p.active===false?'Volver a sumarlo':'Dar de baja'}</button>`:`<button data-a="delp" data-id="${i}">Borrar jugador</button>`}</details></div>`;
   if(!dl.open)dl.showModal();
 }
 const V={tabla:vTabla,partidos:vPartidos,cargar:vCargar,jugadores:vJugadores};
