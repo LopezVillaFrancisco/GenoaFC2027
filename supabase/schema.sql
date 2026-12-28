@@ -146,6 +146,35 @@ with fechas as (
 select rank() over (partition by temporada order by puntos desc)::int as puesto, junto.*
 from junto;
 
+-- Premio al MVP cada 10 partidos, contando todos desde el primero.
+-- Gana quien más veces fue MVP; si empatan define el puntaje promedio y después los goles.
+-- Los 5 que lo pelean ahora:
+--   select * from premios_mvp where premio = (select max(premio) from premios_mvp) order by puesto limit 5;
+create or replace view public.premios_mvp with (security_invoker = true) as
+with numerados as (
+  select id, mvp_id, ((row_number() over (order by fecha, creado, id) - 1) / 10 + 1)::int as premio
+  from public.partidos
+), tandas as (
+  select premio, count(*)::int as jugados from numerados group by premio
+), sumas as (
+  select n.premio, x.jugador_id,
+         (count(*) filter (where n.mvp_id = x.jugador_id))::int as mvp,
+         round(avg(x.puntaje), 2) as puntaje_promedio,
+         sum(x.goles)::int as goles
+  from numerados n join public.participaciones x on x.partido_id = n.id
+  group by n.premio, x.jugador_id
+)
+select s.premio, t.jugados as partidos_jugados, 10 - t.jugados as partidos_restantes,
+       rank() over (partition by s.premio
+                    order by s.mvp desc, coalesce(s.puntaje_promedio, 0) desc, s.goles desc)::int as puesto,
+       j.id as jugador_id, j.nombre, s.mvp, s.puntaje_promedio, s.goles,
+       (t.jugados = 10 and s.mvp > 0
+        and rank() over (partition by s.premio
+                         order by s.mvp desc, coalesce(s.puntaje_promedio, 0) desc, s.goles desc) = 1) as ganador
+from sumas s
+join tandas t on t.premio = s.premio
+join public.jugadores j on j.id = s.jugador_id;
+
 -- ---------------------------------------------------------------- clave del equipo
 
 create schema if not exists privado;
@@ -296,9 +325,9 @@ create policy "todos ven" on public.fotos           for select to anon, authenti
 
 -- Nadie escribe directo en las tablas: solo a través de las funciones, que piden la clave.
 revoke all on public.jugadores, public.partidos, public.participaciones, public.fotos,
-              public.resultados, public.tabla_anual from public, anon, authenticated;
+              public.resultados, public.tabla_anual, public.premios_mvp from public, anon, authenticated;
 grant select on public.jugadores, public.partidos, public.participaciones, public.fotos,
-                public.resultados, public.tabla_anual to anon, authenticated;
+                public.resultados, public.tabla_anual, public.premios_mvp to anon, authenticated;
 
 revoke all on function public.clave_correcta(text), public.guardar_jugador(text, jsonb),
   public.borrar_jugador(text, text), public.guardar_partido(text, jsonb),
