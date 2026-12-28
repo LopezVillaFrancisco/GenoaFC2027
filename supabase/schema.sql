@@ -62,11 +62,23 @@ select * from (values
   ('joaco',  'Joaco',  2, 'campo', 1),
   ('pipi',   'Pipi',   3, 'campo', 2),
   ('herni',  'Herni',  4, 'campo', 3),
-  ('facha',  'Facha',  5, 'campo', 4),
+  ('facha',  'Facha',  10, 'campo', 4),
   ('juli',   'Juli',   6, 'campo', 5),
   ('juani',  'Juani',  7, 'campo', 6)
 ) as inicial
 where not exists (select 1 from public.jugadores);
+
+-- ---------------------------------------------------------------- capitán
+
+-- Facha es el capitán, con la 10, para siempre. La base rechaza cualquier cambio.
+alter table public.jugadores add column if not exists
+  capitan boolean generated always as (id = 'facha') stored;
+alter table public.jugadores drop constraint if exists la_10_es_del_capitan;
+update public.jugadores set numero = null where numero = 10 and id <> 'facha';
+update public.jugadores set numero = 10, activo = true where id = 'facha';
+alter table public.jugadores add constraint la_10_es_del_capitan check (
+  case when id = 'facha' then numero is not distinct from 10 and activo
+       else numero is distinct from 10 end);
 
 -- ---------------------------------------------------------------- estadísticas
 
@@ -122,7 +134,8 @@ with fechas as (
          round(n.goles_en_contra::numeric / nullif(n.veces_al_arco, 0), 2) as en_contra_por_partido,
          coalesce(n.vallas_invictas, 0) as vallas_invictas,
          coalesce(n.partidos, 0) + 2 * coalesce(n.goles, 0) + 3 * coalesce(m.mvp, 0)
-           + 3 * coalesce(n.vallas_invictas, 0) as puntos
+           + 3 * coalesce(n.vallas_invictas, 0) as puntos,
+         j.capitan
   from fechas f
   cross join public.jugadores j
   left join numeros n on n.temporada = f.temporada and n.jugador_id = j.id
@@ -176,6 +189,12 @@ language plpgsql security definer set search_path = '' as $$
 declare v_id text := jugador->>'id';
 begin
   perform privado.exigir_clave(clave);
+  if v_id = 'facha' and ((jugador->>'numero')::int is distinct from 10
+                         or not coalesce((jugador->>'activo')::boolean, true)) then
+    raise exception 'Facha es el capitán y lleva la 10: no se puede cambiar';
+  elsif v_id <> 'facha' and (jugador->>'numero')::int = 10 then
+    raise exception 'La 10 es de Facha, el capitán';
+  end if;
   insert into public.jugadores (id, nombre, numero, posicion, activo, orden)
   values (v_id, trim(jugador->>'nombre'), (jugador->>'numero')::int,
           coalesce(jugador->>'posicion', 'campo'),
@@ -192,6 +211,9 @@ create or replace function public.borrar_jugador(clave text, id text) returns vo
 language plpgsql security definer set search_path = '' as $$
 begin
   perform privado.exigir_clave(clave);
+  if borrar_jugador.id = 'facha' then
+    raise exception 'Al capitán no se lo puede borrar';
+  end if;
   if exists (select 1 from public.participaciones x where x.jugador_id = borrar_jugador.id)
      or exists (select 1 from public.partidos p where p.mvp_id = borrar_jugador.id) then
     raise exception 'Ese jugador ya tiene partidos: dalo de baja en vez de borrarlo';
