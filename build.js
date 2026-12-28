@@ -20,4 +20,5 @@ if (!publica) cortar('SUPABASE_KEY tiene que ser la clave pública: sb_publishab
 const html = fs.readFileSync('index.html', 'utf8').replace('%SUPABASE_URL%', url).replace('%SUPABASE_KEY%', key);
 fs.mkdirSync('dist', { recursive: true });
 fs.writeFileSync('dist/index.html', html);
+for (const f of ['icono.png', 'icono-celular.png']) fs.copyFileSync(f, 'dist/' + f);
 console.log('Listo: dist/index.html');
