@@ -53,6 +53,15 @@ create table if not exists public.participaciones (
 );
 create index if not exists participaciones_jugador on public.participaciones (jugador_id);
 
+-- La foto va aparte para que la lista de jugadores cargue rápido.
+-- La página la recorta y achica antes de guardarla.
+create table if not exists public.fotos (
+  jugador_id   text primary key references public.jugadores (id) on delete cascade,
+  imagen       text not null check (length(imagen) <= 400000
+                 and imagen ~ '^data:image/jpeg;base64,[A-Za-z0-9+/=]+$'),
+  actualizada  timestamptz not null default now()
+);
+
 -- ---------------------------------------------------------------- plantel inicial
 
 -- Solo la primera vez, con la tabla vacía.
@@ -62,23 +71,11 @@ select * from (values
   ('joaco',  'Joaco',  2, 'campo', 1),
   ('pipi',   'Pipi',   3, 'campo', 2),
   ('herni',  'Herni',  4, 'campo', 3),
-  ('facha',  'Facha',  10, 'campo', 4),
+  ('facha',  'Facha',  5, 'campo', 4),
   ('juli',   'Juli',   6, 'campo', 5),
   ('juani',  'Juani',  7, 'campo', 6)
 ) as inicial
 where not exists (select 1 from public.jugadores);
-
--- ---------------------------------------------------------------- capitán
-
--- Facha es el capitán, con la 10, para siempre. La base rechaza cualquier cambio.
-alter table public.jugadores add column if not exists
-  capitan boolean generated always as (id = 'facha') stored;
-alter table public.jugadores drop constraint if exists la_10_es_del_capitan;
-update public.jugadores set numero = null where numero = 10 and id <> 'facha';
-update public.jugadores set numero = 10, activo = true where id = 'facha';
-alter table public.jugadores add constraint la_10_es_del_capitan check (
-  case when id = 'facha' then numero is not distinct from 10 and activo
-       else numero is distinct from 10 end);
 
 -- ---------------------------------------------------------------- estadísticas
 
@@ -101,6 +98,11 @@ from (
     from public.participaciones group by partido_id
   ) s on s.partido_id = p.id
 ) t;
+
+-- Limpieza de una versión anterior de este archivo (capitán fijo). No afecta a una base nueva.
+drop view if exists public.tabla_anual;
+alter table public.jugadores drop constraint if exists la_10_es_del_capitan;
+alter table public.jugadores drop column if exists capitan;
 
 -- La tabla anual: reemplaza la hoja "Resumen" del Excel, con puntaje y ranking.
 -- Puntos: 1 por jugar, 2 por gol, 3 por MVP, 3 por atajar con la valla invicta.
@@ -134,8 +136,7 @@ with fechas as (
          round(n.goles_en_contra::numeric / nullif(n.veces_al_arco, 0), 2) as en_contra_por_partido,
          coalesce(n.vallas_invictas, 0) as vallas_invictas,
          coalesce(n.partidos, 0) + 2 * coalesce(n.goles, 0) + 3 * coalesce(m.mvp, 0)
-           + 3 * coalesce(n.vallas_invictas, 0) as puntos,
-         j.capitan
+           + 3 * coalesce(n.vallas_invictas, 0) as puntos
   from fechas f
   cross join public.jugadores j
   left join numeros n on n.temporada = f.temporada and n.jugador_id = j.id
@@ -189,12 +190,6 @@ language plpgsql security definer set search_path = '' as $$
 declare v_id text := jugador->>'id';
 begin
   perform privado.exigir_clave(clave);
-  if v_id = 'facha' and ((jugador->>'numero')::int is distinct from 10
-                         or not coalesce((jugador->>'activo')::boolean, true)) then
-    raise exception 'Facha es el capitán y lleva la 10: no se puede cambiar';
-  elsif v_id <> 'facha' and (jugador->>'numero')::int = 10 then
-    raise exception 'La 10 es de Facha, el capitán';
-  end if;
   insert into public.jugadores (id, nombre, numero, posicion, activo, orden)
   values (v_id, trim(jugador->>'nombre'), (jugador->>'numero')::int,
           coalesce(jugador->>'posicion', 'campo'),
@@ -211,14 +206,26 @@ create or replace function public.borrar_jugador(clave text, id text) returns vo
 language plpgsql security definer set search_path = '' as $$
 begin
   perform privado.exigir_clave(clave);
-  if borrar_jugador.id = 'facha' then
-    raise exception 'Al capitán no se lo puede borrar';
-  end if;
   if exists (select 1 from public.participaciones x where x.jugador_id = borrar_jugador.id)
      or exists (select 1 from public.partidos p where p.mvp_id = borrar_jugador.id) then
     raise exception 'Ese jugador ya tiene partidos: dalo de baja en vez de borrarlo';
   end if;
   delete from public.jugadores j where j.id = borrar_jugador.id;
+end $$;
+
+create or replace function public.guardar_foto(clave text, id text, imagen text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform privado.exigir_clave(clave);
+  insert into public.fotos (jugador_id, imagen) values (guardar_foto.id, guardar_foto.imagen)
+  on conflict (jugador_id) do update set imagen = excluded.imagen, actualizada = now();
+end $$;
+
+create or replace function public.borrar_foto(clave text, id text) returns void
+language plpgsql security definer set search_path = '' as $$
+begin
+  perform privado.exigir_clave(clave);
+  delete from public.fotos f where f.jugador_id = borrar_foto.id;
 end $$;
 
 -- Crea o edita un partido entero (datos y jugadores) de una sola vez: o se guarda todo o nada.
@@ -276,26 +283,31 @@ end $$;
 alter table public.jugadores       enable row level security;
 alter table public.partidos        enable row level security;
 alter table public.participaciones enable row level security;
+alter table public.fotos           enable row level security;
 
 drop policy if exists "todos ven" on public.jugadores;
 drop policy if exists "todos ven" on public.partidos;
 drop policy if exists "todos ven" on public.participaciones;
+drop policy if exists "todos ven" on public.fotos;
 create policy "todos ven" on public.jugadores       for select to anon, authenticated using (true);
 create policy "todos ven" on public.partidos        for select to anon, authenticated using (true);
 create policy "todos ven" on public.participaciones for select to anon, authenticated using (true);
+create policy "todos ven" on public.fotos           for select to anon, authenticated using (true);
 
 -- Nadie escribe directo en las tablas: solo a través de las funciones, que piden la clave.
-revoke all on public.jugadores, public.partidos, public.participaciones,
+revoke all on public.jugadores, public.partidos, public.participaciones, public.fotos,
               public.resultados, public.tabla_anual from public, anon, authenticated;
-grant select on public.jugadores, public.partidos, public.participaciones,
+grant select on public.jugadores, public.partidos, public.participaciones, public.fotos,
                 public.resultados, public.tabla_anual to anon, authenticated;
 
 revoke all on function public.clave_correcta(text), public.guardar_jugador(text, jsonb),
   public.borrar_jugador(text, text), public.guardar_partido(text, jsonb),
-  public.borrar_partido(text, text) from public;
+  public.borrar_partido(text, text), public.guardar_foto(text, text, text),
+  public.borrar_foto(text, text) from public;
 grant execute on function public.clave_correcta(text), public.guardar_jugador(text, jsonb),
   public.borrar_jugador(text, text), public.guardar_partido(text, jsonb),
-  public.borrar_partido(text, text) to anon, authenticated;
+  public.borrar_partido(text, text), public.guardar_foto(text, text, text),
+  public.borrar_foto(text, text) to anon, authenticated;
 
 -- ---------------------------------------------------------------- tiempo real
 
@@ -303,7 +315,7 @@ do $$
 declare t text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    foreach t in array array['jugadores', 'partidos', 'participaciones'] loop
+    foreach t in array array['jugadores', 'partidos', 'participaciones', 'fotos'] loop
       if not exists (select 1 from pg_publication_tables
                      where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = t) then
         execute format('alter publication supabase_realtime add table public.%I', t);
