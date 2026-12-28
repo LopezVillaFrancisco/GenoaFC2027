@@ -1,7 +1,11 @@
-// Arma dist/index.html con los datos de Supabase tomados de las variables de entorno.
+// Arma dist/index.html con los datos de Supabase.
+// Usa SUPABASE_URL y SUPABASE_KEY si están cargadas; si no, estos valores, que son públicos.
+const URL_PUBLICA = 'https://rbbatscprelqcvmctanx.supabase.co';
+const CLAVE_PUBLICA = 'sb_publishable_omuGfCGJJrXkdsd68B6b8w_eA69poYA';
+
 const fs = require('fs');
-const url = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '').replace(/\/rest\/v1$/, '');
-const key = (process.env.SUPABASE_KEY || '').trim();
+const url = (process.env.SUPABASE_URL || URL_PUBLICA).trim().replace(/\/+$/, '').replace(/\/rest\/v1$/, '');
+const key = (process.env.SUPABASE_KEY || CLAVE_PUBLICA).trim();
 
 const cortar = m => { console.error('\nERROR: ' + m + '\n'); process.exit(1); };
 if (!/^https:\/\/[a-z0-9.-]+$/.test(url)) cortar('SUPABASE_URL falta o está mal. Ejemplo: https://abcdefgh.supabase.co');

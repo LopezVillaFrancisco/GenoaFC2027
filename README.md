@@ -14,7 +14,7 @@ La clave del equipo se elige en Supabase y no va en el repositorio ni en Vercel.
 
 ## Vercel
 
-Importar el repositorio y cargar estas variables de entorno antes del deploy:
+Importar el repositorio. Las variables de entorno son opcionales, para usar otro proyecto de Supabase:
 
 - `SUPABASE_URL`: la URL del proyecto
 - `SUPABASE_KEY`: la clave pública (`sb_publishable_...`), nunca la secreta
